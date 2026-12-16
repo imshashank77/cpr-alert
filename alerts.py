@@ -34,6 +34,7 @@ except ImportError:  # not on Windows
 MARKET_OPEN = time(9, 14)
 MARKET_CLOSE = time(15, 30)
 NO_SESSION_AFTER = time(10, 0)   # no candle by then means the market is closed today
+DATA_DOWN_WARNING = timedelta(minutes=5)   # tell the phone when prices fail for this long
 REPEAT_AFTER = timedelta(minutes=15)   # each level alerts at most once per 15 minutes
 WATCHED = ("R1", "TC", "BC", "S1")
 
@@ -155,13 +156,23 @@ def live(poll: int, mute: bool, notify=None, start_at: time | None = None,
         print(f"[{now_ist():%H:%M:%S}] waiting until {start_at:%H:%M}", flush=True)
         time_mod.sleep(wait.total_seconds())
     watcher: Watcher | None = None
+    failing_since: datetime | None = None
+    warned = False
     while now_ist().time() < stop_at:
         try:
             days = group_by_day(merge_live_tick(fetch_yahoo("5m", "5d")))
         except Exception as e:  # keep watching through network hiccups
             print(f"[{now_ist():%H:%M:%S}] data fetch failed ({e}); retrying", flush=True)
+            failing_since = failing_since or now_ist()
+            # On a server nobody watches the log, so say so on the phone once.
+            if notify and not warned and now_ist() - failing_since >= DATA_DOWN_WARNING:
+                notify(f"Alerts are not getting Nifty prices since {failing_since:%H:%M} ({e}). Still retrying.")
+                warned = True
             time_mod.sleep(poll)
             continue
+        if warned and notify:
+            notify("Nifty prices are coming through again; alerts are back on.")
+        failing_since, warned = None, False
         if today in days:
             candle = days[today][-1]
             if watcher is None:
