@@ -1,18 +1,30 @@
 # Runs the Nifty CPR level alerts on GitHub's servers every weekday.
-# The session is split into two jobs because GitHub stops a job after 6 hours.
+#
+# GitHub's own schedule can start hours late, so the reliable trigger is an outside
+# cron service (e.g. cron-job.org) calling this workflow's "dispatch" API at
+# 08:55 and 12:15 IST. The schedule below stays only as a backup.
+#
+# GitHub stops a job after 6 hours, so the session runs in two halves: a run started
+# before 12:00 IST stops at 12:45, a later one runs to the close. A new run cancels
+# the one in progress, so the afternoon half takes over from the morning half.
+#
 # Telegram settings come from the repository secrets TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
 name: CPR alerts
 
 on:
+  workflow_dispatch:
   schedule:
-    - cron: "25 3 * * 1-5"    # 08:55 IST, morning half
-    - cron: "45 6 * * 1-5"    # 12:15 IST, afternoon half
-  workflow_dispatch:          # "Run workflow" button for a manual start
+    - cron: "25 3 * * 1-5"    # 08:55 IST (backup)
+    - cron: "45 6 * * 1-5"    # 12:15 IST (backup)
+
+concurrency:
+  group: cpr-alerts
+  cancel-in-progress: true
 
 jobs:
   alerts:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 360
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -21,12 +33,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Morning (until 12:45 IST)
-        if: github.event.schedule == '25 3 * * 1-5'
-        run: python alerts.py --mute --stop-at 12:45
-      - name: Afternoon (12:45 to close)
-        if: github.event.schedule == '45 6 * * 1-5'
-        run: python alerts.py --mute --start-at 12:45
-      - name: Manual run (from now to close)
-        if: github.event_name == 'workflow_dispatch'
-        run: python alerts.py --mute
+      - run: python alerts.py --mute --split
