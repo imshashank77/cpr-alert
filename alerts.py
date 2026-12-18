@@ -35,6 +35,8 @@ MARKET_OPEN = time(9, 14)
 MARKET_CLOSE = time(15, 30)
 NO_SESSION_AFTER = time(10, 0)   # no candle by then means the market is closed today
 DATA_DOWN_WARNING = timedelta(minutes=5)   # tell the phone when prices fail for this long
+SPLIT_AT = time(12, 0)       # --split: a run started before this is the morning half...
+MORNING_END = time(12, 45)   # ...and stops here, after the afternoon half has taken over
 REPEAT_AFTER = timedelta(minutes=15)   # each level alerts at most once per 15 minutes
 WATCHED = ("R1", "TC", "BC", "S1")
 
@@ -218,7 +220,12 @@ def main() -> None:
     ap.add_argument("--no-notify", action="store_true", help="don't send phone notifications")
     ap.add_argument("--start-at", type=time.fromisoformat, help="HH:MM IST to start watching (default now)")
     ap.add_argument("--stop-at", type=time.fromisoformat, default=MARKET_CLOSE, help="HH:MM IST to stop")
+    ap.add_argument("--split", action="store_true",
+                    help=f"for 6-hour job limits: started before {SPLIT_AT:%H:%M}, stop at {MORNING_END:%H:%M}; "
+                         "started later, run to the close")
     args = ap.parse_args()
+    if args.split and now_ist().time() < SPLIT_AT:
+        args.stop_at = MORNING_END
 
     notify.load_env()
     send = None

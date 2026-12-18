@@ -89,9 +89,11 @@ def find_pattern(bars: list[Candle], i: int) -> tuple[str, int, float, float] | 
     return None
 
 
-def level_tested(lv: Levels, direction: int, low: float, high: float, close: float) -> str | None:
+def level_tested(lv: Levels, direction: int, low: float, high: float, close: float,
+                 allowed: tuple[str, ...] = LEVELS) -> str | None:
     values = {"R1": lv.r1, "TC": lv.cpr.tc, "PIVOT": lv.cpr.pivot, "BC": lv.cpr.bc, "S1": lv.s1}
-    for name in LEVELS if direction < 0 else reversed(LEVELS):
+    order = [n for n in LEVELS if n in allowed]
+    for name in order if direction < 0 else reversed(order):
         level = values[name]
         if direction > 0 and low <= level + TOLERANCE and close > level:
             return name
@@ -100,8 +102,8 @@ def level_tested(lv: Levels, direction: int, low: float, high: float, close: flo
     return None
 
 
-def find_signal(bars: list[Candle], lv: Levels, cfg: Config, start: int,
-                max_risk: float, use_levels: bool = True) -> tuple[str, str, Signal, float] | None:
+def find_signal(bars: list[Candle], lv: Levels, cfg: Config, start: int, max_risk: float,
+                use_levels: bool = True, allowed: tuple[str, ...] = LEVELS) -> tuple[str, str, Signal, float] | None:
     """First (pattern, level, signal, stop distance) whose entry bar is at or after `start`."""
     for i in range(max(start, 1), len(bars)):
         c, setup = bars[i], bars[i - 1]
@@ -113,7 +115,10 @@ def find_signal(bars: list[Candle], lv: Levels, cfg: Config, start: int,
         if not found:
             continue
         name, direction, low, high = found
-        level = level_tested(lv, direction, low, high, setup.close) if use_levels else "ANY"
+        # Two- and three-bar setups must not lean on the previous day's last candles.
+        if name != "WICK" and bars[i - 3].ts.date() != setup.ts.date():
+            continue
+        level = level_tested(lv, direction, low, high, setup.close, allowed) if use_levels else "ANY"
         if not level:
             continue
         if direction > 0 and c.high > setup.high:
@@ -128,7 +133,8 @@ def find_signal(bars: list[Candle], lv: Levels, cfg: Config, start: int,
 
 
 def run(days: dict, cfg: Config, month: str | None, max_risk: float = 20.0,
-        cooldown: int = 30, rr: float = 2.0, use_levels: bool = True) -> list[tuple[str, str, Trade]]:
+        cooldown: int = 30, rr: float = 2.0, use_levels: bool = True,
+        allowed: tuple[str, ...] = LEVELS) -> list[tuple[str, str, Trade]]:
     wait = timedelta(minutes=cooldown)
     dates = sorted(days)
     out = []
@@ -140,7 +146,7 @@ def run(days: dict, cfg: Config, month: str | None, max_risk: float = 20.0,
         bars = days[prev_date] + days[d]
         start = len(days[prev_date]) + 1
         while True:
-            hit = find_signal(bars, lv, cfg, start, max_risk, use_levels)
+            hit = find_signal(bars, lv, cfg, start, max_risk, use_levels, allowed)
             if not hit:
                 break
             name, level, sig, risk = hit
@@ -162,10 +168,12 @@ def main() -> None:
     ap.add_argument("--rr", type=float, default=2.0)
     ap.add_argument("--quiet", action="store_true", help="summary only")
     ap.add_argument("--no-levels", action="store_true", help="take the setups anywhere, ignoring pivot levels")
+    ap.add_argument("--levels", default=",".join(LEVELS), help="levels to trade, e.g. TC,BC,S1,R1")
     args = ap.parse_args()
+    allowed = tuple(s.strip().upper() for s in args.levels.split(","))
 
     rows = run(group_by_day(load_csv(args.csv)), Config(), args.month, args.max_risk, args.cooldown, args.rr,
-               use_levels=not args.no_levels)
+               use_levels=not args.no_levels, allowed=allowed)
 
     if not args.quiet:
         print(f"{'Date':<11}{'Setup':<8}{'Level':<6}{'Side':<6}{'In':<6}{'Entry':>9}  {'Out':<5}{'Exit':>10}{'Points':>8}  Result")
@@ -185,7 +193,7 @@ def main() -> None:
     for p in PATTERNS:
         line(p, [t for n, _, t in rows if n == p])
     if not args.no_levels:
-        for lvl in LEVELS:
+        for lvl in allowed:
             line(lvl, [t for _, l, t in rows if l == lvl])
     line("Long", [t for _, _, t in rows if t.side == "SELL_PUT"])
     line("Short", [t for _, _, t in rows if t.side == "SELL_CALL"])
